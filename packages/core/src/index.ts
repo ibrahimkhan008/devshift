@@ -8,3 +8,6 @@ export * from "./package.js";
 export * from "./remap.js";
 export * from "./scanner.js";
 export * from "./engine.js";
+export * from "./selection.js";
+export * from "./registry/index.js";
+export * from "./discovery/index.js";

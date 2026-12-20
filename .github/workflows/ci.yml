@@ -21,3 +21,6 @@ jobs:
       - run: npm install
       - run: npm run build
       - run: npm test
+      - run: npm run bundle
+      - name: Smoke-test the bundle
+        run: node packages/cli/dist/devshift.js --version

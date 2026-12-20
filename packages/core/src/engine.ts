@@ -181,8 +181,13 @@ export async function restorePackage(
 
       const rollbackBase = path.join(home, `.devshift-rollback-${timestamp()}`);
       const mappings = opts.remap?.length ? parseRemapArgs(opts.remap) : [];
+      const wantedApps = opts.apps ? new Set(opts.apps) : null;
 
       for (const app of pkg.manifest.applications) {
+        if (wantedApps && !wantedApps.has(app.id)) {
+          log(`${app.name}: not selected — skipped`);
+          continue;
+        }
         const adapter = adapters.find((a) => a.id === app.id);
         if (!adapter) {
           result.warnings.push(`No adapter installed for "${app.id}" — skipped`);

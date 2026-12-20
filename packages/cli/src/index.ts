@@ -1,18 +1,26 @@
 #!/usr/bin/env node
+import fs from "node:fs";
 import process from "node:process";
+import path from "node:path";
 import { Command } from "commander";
 import pc from "picocolors";
+
 import {
   AppInventory,
   DataClass,
+  DevshiftPackage,
+  DiscoveryReport,
+  DiscoveredTool,
   ExportResult,
   GENERATOR_VERSION,
   RestoreMode,
+  SelectItem,
   VerifyResult,
+  buildInventory,
+  discoverTools,
   exportPackages,
   getHome,
   restorePackage,
-  scanAll,
   setHomeOverride,
   verifyPackage,
 } from "@devshift/core";
@@ -21,6 +29,8 @@ import { codexAdapter } from "@devshift/adapter-codex";
 import { geminiCliAdapter } from "@devshift/adapter-gemini-cli";
 import { opencodeAdapter } from "@devshift/adapter-opencode";
 import { zcodeAdapter } from "@devshift/adapter-zcode";
+
+import { multiSelect, NonInteractiveError } from "./tui.js";
 
 const adapters = [
   zcodeAdapter,
@@ -44,6 +54,63 @@ function formatBytes(bytes: number): string {
   return `${value.toFixed(1)} ${units[unit]}`;
 }
 
+function statusMark(tool: DiscoveredTool): string {
+  if (tool.data.detected) return pc.green("●");
+  if (tool.installation.detected) return pc.cyan("▲");
+  return pc.dim("○");
+}
+
+function primaryPathHint(tool: DiscoveredTool): string {
+  const raw =
+    tool.data.paths.find((p) => p.kind === "config") ??
+    tool.data.paths.find((p) => p.kind === "conversations") ??
+    tool.data.paths[0];
+  return raw ? raw.raw : "—";
+}
+
+function parseAppsCsv(value: string): string[] {
+  return value
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+async function selectFromPrompt(
+  title: string,
+  items: SelectItem[],
+  preselected?: string[],
+): Promise<string[] | null> {
+  return multiSelect(title, items, ...(preselected ? [{ preselected }] : []));
+}
+
+/** Interactive multi-select when possible; otherwise require --apps. */
+async function requireSelection(
+  title: string,
+  items: SelectItem[],
+  appsFlag: string | undefined,
+  what: string,
+): Promise<string[]> {
+  if (appsFlag) {
+    const wanted = parseAppsCsv(appsFlag);
+    const known = new Set(items.map((i) => i.id));
+    const unknown = wanted.filter((w) => !known.has(w));
+    if (unknown.length > 0) {
+      throw new Error(
+        `unknown or unavailable ${what}: ${unknown.join(", ")} — run \`devshift scan\` to see what is available`,
+      );
+    }
+    return wanted;
+  }
+  const chosen = await selectFromPrompt(title, items);
+  if (chosen === null) {
+    throw new Error("cancelled");
+  }
+  if (chosen.length === 0) {
+    throw new Error(`nothing selected — pick at least one ${what} (space to select, enter to confirm)`);
+  }
+  return chosen;
+}
+
 function classifyTotals(inventory: AppInventory): Record<DataClass, number> {
   const totals: Record<DataClass, number> = {
     portable: 0,
@@ -60,12 +127,12 @@ function classifyTotals(inventory: AppInventory): Record<DataClass, number> {
 
 function renderInventory(inventory: AppInventory): void {
   const status = inventory.detected
-    ? adapterStatus(inventory)
+    ? inventory.verified
+      ? pc.green("verified")
+      : pc.yellow("detect-only (not yet verified)")
     : pc.dim("not detected");
   console.log("");
-  console.log(
-    `${pc.bold(inventory.appName)} ${pc.dim(`(${inventory.appId})`)} — ${status}`,
-  );
+  console.log(`${pc.bold(inventory.appName)} ${pc.dim(`(${inventory.appId})`)} — ${status}`);
   if (!inventory.detected) return;
 
   console.log(`  Root: ${inventory.rootPath}`);
@@ -73,12 +140,9 @@ function renderInventory(inventory: AppInventory): void {
   if (stats.length > 0) {
     console.log(`  Stats: ${stats.map(([k, v]) => `${k}=${v}`).join("  ")}`);
   }
-
   const totals = classifyTotals(inventory);
   const wouldPackage = totals.portable + totals["machine-specific"];
   console.log(`  Would package: ${pc.green(formatBytes(wouldPackage))}`);
-  const skipped = formatBytes(totals.regenerable);
-  if (totals.regenerable > 0) console.log(`  Skipped caches: ${pc.dim(skipped)}`);
   if (totals.sensitive > 0) {
     console.log(
       `  Sensitive (excluded; use --include-sensitive): ${pc.yellow(formatBytes(totals.sensitive))}`,
@@ -87,10 +151,6 @@ function renderInventory(inventory: AppInventory): void {
   for (const warning of inventory.warnings) {
     console.log(`  ${pc.yellow("⚠")} ${warning}`);
   }
-}
-
-function adapterStatus(inventory: AppInventory): string {
-  return inventory.verified ? pc.green("verified") : pc.yellow("detect-only (not yet verified)");
 }
 
 function renderVerify(result: VerifyResult): void {
@@ -166,13 +226,92 @@ function promptConfirm(label: string): Promise<boolean> {
   });
 }
 
+// ─── discovery rendering ────────────────────────────────────────────
+
+async function renderScanReport(report: DiscoveryReport): Promise<void> {
+  console.log(`DevShift — Agent Discovery`);
+  console.log(`Home: ${report.home}`);
+  console.log("");
+  console.log(
+    `Registered ${report.registered} tools · ` +
+      `${pc.cyan(`installed ${report.installed}`)} · ` +
+      `${pc.green(`with data ${report.withData}`)} · ` +
+      `${pc.bold(`verified adapters ${report.verifiedAdapters}`)}`,
+  );
+
+  const withData = report.tools.filter((t) => t.data.detected);
+  const installedOnly = report.tools.filter(
+    (t) => !t.data.detected && t.installation.detected,
+  );
+  const rest = report.tools.filter((t) => !t.data.detected && !t.installation.detected);
+
+  if (withData.length > 0) {
+    console.log("");
+    console.log(pc.bold("Data found:"));
+    for (const tool of withData) {
+      console.log(`  ${statusMark(tool)} ${pc.bold(tool.definition.name)} ${pc.dim(`(${tool.definition.id})`)} — ${tool.definition.category} — ${labelFor(tool)}`);
+      for (const p of tool.data.paths) {
+        if (!p.exists) continue;
+        const shared = p.shared ? pc.dim(" shared") : "";
+        console.log(
+          `      ${p.kind}: ${p.raw} ${pc.dim(formatBytes(p.sizeBytes))}${shared}${p.truncated ? pc.yellow(" (size truncated)") : ""}`,
+        );
+      }
+      if (tool.installation.envRoot) {
+        console.log(`      env override root: ${tool.installation.envRoot}`);
+      }
+      const adapter = tool.definition.adapterId
+        ? adapters.find((a) => a.id === tool.definition.adapterId)
+        : undefined;
+      if (adapter?.verified) {
+        try {
+          const inventory = await buildInventory(adapter, getHome());
+          const stats = Object.entries(inventory.stats);
+          if (stats.length > 0) {
+            console.log(`      ${pc.dim(stats.map(([k, v]) => `${k}=${v}`).join(" · "))}`);
+          }
+        } catch {
+          /* stats are best-effort */
+        }
+      }
+      if (tool.definition.note) console.log(`      ${pc.dim(tool.definition.note)}`);
+    }
+  }
+
+  if (installedOnly.length > 0) {
+    console.log("");
+    console.log(pc.bold("Installed, no data found:"));
+    for (const tool of installedOnly) {
+      const where =
+        tool.installation.executablePaths[0] ??
+        tool.installation.appDirPaths[0] ??
+        (tool.installation.npmGlobal ? "npm global" : "detected");
+      console.log(
+        `  ${statusMark(tool)} ${tool.definition.name} ${pc.dim(`(${tool.definition.id})`)} — ${pc.dim(where)}`,
+      );
+    }
+  }
+
+  console.log("");
+  console.log(
+    pc.dim(`${rest.length} registered tools not detected on this computer — run \`devshift list\` for the full registry.`),
+  );
+}
+
+function labelFor(tool: DiscoveredTool): string {
+  return tool.migration.status === "VERIFIED"
+    ? pc.green(tool.migration.label)
+    : pc.yellow(tool.migration.label);
+}
+
 // ─── CLI definition ─────────────────────────────────────────────────
 
 const program = new Command();
 program
   .name("devshift")
   .description(
-    "Migrate your AI coding assistant environment and conversation history between computers.\n" +
+    "Migrate your AI coding environment — conversations, sessions, skills and config — between computers.\n" +
+      "Discover every AI CLI, IDE and agent on the machine; migrate only what you select.\n" +
       "Local-first: no account, no cloud, no telemetry.",
   )
   .version(GENERATOR_VERSION)
@@ -184,49 +323,103 @@ program
 
 program
   .command("list")
-  .description("List supported applications and their verification status")
-  .action(() => {
-    console.log("Supported applications:\n");
-    for (const adapter of adapters) {
-      const status = adapter.verified ? pc.green("verified") : pc.yellow("detect-only");
+  .description("Show the full tool registry (installed or not) with live status")
+  .option("--installed", "only tools detected on this computer", false)
+  .option("--category <category>", "filter by category (terminal-agent, ide, orchestrator, universal)")
+  .option("--json", "machine-readable output")
+  .action(async (opts: { installed?: boolean; category?: string; json?: boolean }) => {
+    const report = await discoverTools({ sizes: false, adapters });
+    let tools = report.tools;
+    if (opts.installed) {
+      tools = tools.filter((t) => t.installation.detected || t.data.detected);
+    }
+    if (opts.category) {
+      tools = tools.filter((t) => t.definition.category === opts.category);
+    }
+    if (opts.json) {
       console.log(
-        `  ${adapter.id.padEnd(14)} ${adapter.name.padEnd(20)} ${status}  ${pc.dim("~/" + adapter.rootRelPath.replaceAll("\\", "/"))}`,
+        JSON.stringify(
+          tools.map((t) => ({
+            id: t.definition.id,
+            name: t.definition.name,
+            category: t.definition.category,
+            installed: t.installation.detected,
+            dataDetected: t.data.detected,
+            migration: t.migration.status,
+            paths: t.data.paths.map((p) => p.raw),
+            docsUrl: t.definition.docsUrl,
+          })),
+          null,
+          2,
+        ),
       );
+      return;
     }
     console.log(
-      `\n${pc.dim("detect-only adapters can scan and report but export/restore is refused until verified.")}`,
+      `DevShift registry — ${report.registered} tools (${report.withData} with data, ${report.installed} installed)\n`,
+    );
+    for (const tool of tools) {
+      const docs = tool.definition.docsUrl ? pc.dim(`  ${tool.definition.docsUrl}`) : "";
+      console.log(
+        `${statusMark(tool)} ${tool.definition.name.padEnd(24)} ${pc.dim(tool.definition.category.padEnd(14))} ${labelFor(tool)}${docs}`,
+      );
+      console.log(`    ${pc.dim(primaryPathHint(tool))}`);
+    }
+    console.log(
+      `\n${pc.dim("● data found · ▲ installed · ○ not detected — statuses reflect this computer right now")}`,
     );
   });
 
 program
   .command("scan")
-  .description("Detect installed applications and report what can be migrated")
+  .description("Discover installed AI tools and report what can be migrated (read-only)")
+  .option("--deep", "also check npm global packages and Start Menu / Applications", false)
+  .option("--no-sizes", "skip measuring directory sizes (faster)")
   .option("--json", "machine-readable output")
-  .action(async (opts: { json?: boolean }) => {
-    const inventories = await scanAll(adapters, getHome());
+  .action(async (opts: { deep: boolean; sizes: boolean; json?: boolean }) => {
+    const report = await discoverTools({
+      deep: opts.deep,
+      sizes: opts.sizes,
+      adapters,
+    });
     if (opts.json) {
-      console.log(JSON.stringify(inventories, null, 2));
+      console.log(JSON.stringify(report, null, 2));
       return;
     }
-    console.log(`Scanning home: ${getHome()}\n`);
-    for (const inventory of inventories) renderInventory(inventory);
+    await renderScanReport(report);
   });
 
 program
   .command("preview")
-  .description("Show exactly what an export would include")
-  .option("--apps <ids>", "comma-separated application ids", "zcode")
+  .description("Show exactly what an export would include for the selected apps")
+  .option("--apps <ids>", "comma-separated application ids (interactive selection when omitted)")
   .option("--include-sensitive", "include sensitive data (credentials, keys)", false)
   .option("--json", "machine-readable output")
-  .action(async (opts: { apps: string; includeSensitive: boolean; json?: boolean }) => {
-    const wanted = opts.apps.split(",").map((s) => s.trim());
-    const inventories = await scanAll(adapters, getHome());
-    const selected = inventories.filter((i) => wanted.includes(i.appId));
+  .action(async (opts: { apps?: string; includeSensitive: boolean; json?: boolean }) => {
+    const report = await discoverTools({ adapters });
+    const candidates = selectableAdapters(report);
+    const items: SelectItem[] = candidates.map(([tool, adapter]) => ({
+      id: adapter.id,
+      label: tool.definition.name,
+      hint: `${formatBytes(tool.data.totalBytes)} · ${tool.migration.label}`,
+    }));
+    const selectedIds = await requireSelection(
+      "Preview which applications?",
+      items,
+      opts.apps,
+      "application",
+    );
+
+    const inventories: AppInventory[] = [];
+    for (const id of selectedIds) {
+      const adapter = adapters.find((a) => a.id === id);
+      if (adapter) inventories.push(await buildInventory(adapter, getHome()));
+    }
     if (opts.json) {
-      console.log(JSON.stringify(selected, null, 2));
+      console.log(JSON.stringify(inventories, null, 2));
       return;
     }
-    for (const inventory of selected) {
+    for (const inventory of inventories) {
       renderInventory(inventory);
       console.log(`  Planned items:`);
       for (const item of inventory.items) {
@@ -236,11 +429,7 @@ program
           item.classification === "unsupported" ||
           (item.classification === "sensitive" && !opts.includeSensitive);
         const mark = excluded ? pc.dim("✗") : pc.green("✓");
-        const note = excluded
-          ? item.classification === "sensitive" && opts.includeSensitive
-            ? ""
-            : pc.dim(` (${item.classification})`)
-          : "";
+        const note = excluded ? pc.dim(` (${item.classification})`) : "";
         console.log(
           `    ${mark} ${item.relPath}${item.kind === "dir" ? "/" : ""} ${pc.dim(formatBytes(item.sizeBytes))}${note}`,
         );
@@ -248,24 +437,101 @@ program
     }
   });
 
+/** Adapter-backed tools that actually hold data — the only exportable sources. */
+function selectableAdapters(report: DiscoveryReport): Array<[DiscoveredTool, (typeof adapters)[number]]> {
+  const out: Array<[DiscoveredTool, (typeof adapters)[number]]> = [];
+  for (const tool of report.tools) {
+    if (!tool.definition.adapterId || !tool.data.detected) continue;
+    const adapter = adapters.find((a) => a.id === tool.definition.adapterId);
+    if (adapter?.verified) out.push([tool, adapter]);
+  }
+  return out;
+}
+
+/** Detected tools DevShift cannot migrate yet: unverified adapters or no adapter at all. */
+function nonMigratableDetected(report: DiscoveryReport): string[] {
+  return report.tools
+    .filter(
+      (t) =>
+        (t.data.detected || t.installation.detected) &&
+        (t.migration.status === "DETECTION_ONLY" || t.migration.status === "DATA_FOUND"),
+    )
+    .map((t) => `${t.definition.name} (${t.definition.id})`);
+}
+
 program
   .command("export")
-  .description("Create a self-contained migration package")
-  .option("--apps <ids>", "comma-separated application ids", "zcode")
+  .description("Create a self-contained migration package for the selected applications")
+  .option("-a, --apps <ids>", "comma-separated application ids (interactive selection when omitted)")
   .option("-o, --output <path>", "output package path")
   .option("--include-sensitive", "include sensitive data (credentials, keys)", false)
   .option("--encrypt", "encrypt the package with a password", false)
   .option("--password <pw>", "encryption password (avoid; prefer the interactive prompt)")
+  .option("--yes", "skip the confirmation prompt", false)
   .option("--json", "machine-readable output")
   .action(
     async (opts: {
-      apps: string;
+      apps?: string;
       output?: string;
       includeSensitive: boolean;
       encrypt: boolean;
       password?: string;
+      yes: boolean;
       json?: boolean;
     }) => {
+      const report = await discoverTools({ adapters });
+      const candidates = selectableAdapters(report);
+      if (candidates.length === 0) {
+        throw new Error(
+          "nothing to export — no verified adapter found data on this computer. Run `devshift scan` first.",
+        );
+      }
+      const items: SelectItem[] = candidates.map(([tool, adapter]) => ({
+        id: adapter.id,
+        label: tool.definition.name,
+        hint: `${formatBytes(tool.data.totalBytes)} · ${tool.migration.label}`,
+      }));
+      const selectedIds = await requireSelection(
+        "Which applications do you want to migrate?",
+        items,
+        opts.apps,
+        "application",
+      );
+
+      const chosen = candidates.filter(([, adapter]) => selectedIds.includes(adapter.id));
+      const totalBytes = chosen.reduce((sum, [tool]) => sum + tool.data.totalBytes, 0);
+
+      // Nothing has been touched yet — show the exact scope and confirm.
+      console.log("");
+      console.log(pc.bold("Migration preview"));
+      console.log(`  Selected:   ${chosen.map(([t]) => t.definition.name).join(", ")}`);
+      const excludedNames = report.tools
+        .filter((t) => !selectedIds.includes(t.definition.adapterId ?? ""))
+        .filter((t) => t.data.detected)
+        .map((t) => t.definition.name);
+      if (excludedNames.length > 0) {
+        console.log(pc.dim(`  Excluded:   ${excludedNames.join(", ")}`));
+      }
+      const notMigratable = nonMigratableDetected(report);
+      if (notMigratable.length > 0) {
+        console.log(pc.dim(`  Detected but not migratable yet: ${notMigratable.join(", ")} — adapters unverified or pending`));
+      }
+      console.log(`  Estimated:  ${formatBytes(totalBytes)}`);
+      console.log(
+        opts.includeSensitive
+          ? pc.yellow("  Sensitive:  INCLUDED (credentials travel in the package)")
+          : `  Sensitive:  excluded (use --include-sensitive to override)`,
+      );
+      console.log(pc.dim("  Nothing has been modified yet."));
+
+      if (!opts.yes) {
+        const confirmed = await promptConfirm("Start export?");
+        if (!confirmed) {
+          console.log("Aborted.");
+          return;
+        }
+      }
+
       let password: string | undefined;
       if (opts.encrypt) {
         password = opts.password ?? (await promptPassword("Package password: "));
@@ -277,7 +543,7 @@ program
         }
       }
       const result: ExportResult = await exportPackages(adapters, getHome(), {
-        apps: opts.apps.split(",").map((s) => s.trim()),
+        apps: selectedIds,
         ...(opts.output ? { output: opts.output } : {}),
         includeSensitive: opts.includeSensitive,
         encrypt: opts.encrypt,
@@ -304,8 +570,9 @@ program
 
 program
   .command("import")
-  .description("Restore a migration package on this computer")
+  .description("Restore selected applications from a migration package")
   .argument("<package>", "path to a devshift package (.zip)")
+  .option("-a, --apps <ids>", "comma-separated application ids (interactive selection when omitted)")
   .option("--mode <mode>", "replace (overwrite, with rollback) or merge (keep existing files)", "replace")
   .option("--remap <old=new>", "rewrite an absolute source path to a new one (repeatable)", (v: string, prev: string[]) => [...prev, v], [] as string[])
   .option("--yes", "do not ask for confirmation", false)
@@ -313,14 +580,76 @@ program
   .action(
     async (
       packagePath: string,
-      opts: { mode: string; remap: string[]; yes: boolean; password?: string },
+      opts: { apps?: string; mode: string; remap: string[]; yes: boolean; password?: string },
     ) => {
       const mode = opts.mode as RestoreMode;
       if (mode !== "replace" && mode !== "merge") {
-        console.error(pc.red(`Invalid --mode "${opts.mode}" (expected replace or merge)`));
-        process.exitCode = 1;
-        return;
+        throw new Error(`Invalid --mode "${opts.mode}" (expected replace or merge)`);
       }
+
+      // Inspect the package first so the user chooses from real contents.
+      const pkg = await DevshiftPackage.open(packagePath, opts.password);
+      const contained = pkg.manifest.applications.map((app) => {
+        const bytes = app.items
+          .filter((i) => i.packaged)
+          .reduce((sum, i) => sum + i.sizeBytes, 0);
+        return {
+          id: app.id,
+          name: app.name,
+          verified: app.verified,
+          rootRelPath: app.rootRelPath,
+          bytes,
+          stats: app.stats,
+        };
+      });
+      await pkg.close();
+      if (contained.length === 0) {
+        throw new Error("this package contains no applications");
+      }
+
+      const items: SelectItem[] = contained.map((app) => {
+        const statLine = Object.entries(app.stats)
+          .map(([k, v]) => `${k}=${v}`)
+          .join(" · ");
+        return {
+          id: app.id,
+          label: app.name,
+          hint: `${formatBytes(app.bytes)}${statLine ? ` · ${statLine}` : ""}${app.verified ? "" : " · unverified"}`,
+        };
+      });
+      const selectedIds = await requireSelection(
+        "Which applications do you want to restore?",
+        items,
+        opts.apps,
+        "application",
+      );
+
+      // Destination report: what exists here, what will be created.
+      const home = getHome();
+      console.log("");
+      console.log(pc.bold("Restore plan"));
+      const existedBefore = new Map<string, boolean>();
+      for (const id of selectedIds) {
+        const inPackage = contained.find((c) => c.id === id);
+        const rootRel = adapters.find((a) => a.id === id)?.rootRelPath ?? inPackage?.rootRelPath ?? id;
+        const rootPath = path.join(home, rootRel);
+        const exists = fs.existsSync(rootPath);
+        existedBefore.set(id, exists);
+        if (exists) {
+          console.log(
+            `  ${pc.bold(inPackage?.name ?? id)}: existing data at ${pc.dim(rootRel)} — ` +
+              (mode === "replace"
+                ? pc.yellow("will be backed up and replaced")
+                : pc.cyan("kept (merge; databases never merged)")),
+          );
+        } else {
+          console.log(
+            `  ${pc.bold(inPackage?.name ?? id)}: destination ${pc.dim(rootRel)} will be created — ` +
+              pc.dim("the application itself is not installed here"),
+          );
+        }
+      }
+
       if (mode === "replace" && !opts.yes) {
         const confirmed = await promptConfirm(
           "Existing files will be backed up to a rollback directory and replaced. Continue?",
@@ -330,14 +659,27 @@ program
           return;
         }
       }
-      const result = await restorePackage(adapters, getHome(), packagePath, {
+
+      const result = await restorePackage(adapters, home, packagePath, {
         mode,
         remap: opts.remap,
+        apps: selectedIds,
         ...(opts.password ? { password: opts.password } : {}),
         onProgress: (message) => console.log(pc.dim(message)),
       });
       console.log("");
       console.log(pc.green(`Restored: ${result.restoredApps.join(", ") || "nothing"}`));
+
+      // Destination-prepared ≠ installed — say so explicitly.
+      for (const id of result.restoredApps) {
+        if (!existedBefore.get(id)) {
+          console.log(
+            pc.yellow(
+              `  ${id}: destination prepared — install the application itself to use the restored data.`,
+            ),
+          );
+        }
+      }
       if (result.rollbackDir) {
         console.log(`  Rollback of overwritten files: ${result.rollbackDir}`);
       }
@@ -369,6 +711,10 @@ program
   });
 
 program.parseAsync(process.argv).catch((error: unknown) => {
-  console.error(pc.red(error instanceof Error ? error.message : String(error)));
+  if (error instanceof NonInteractiveError) {
+    console.error(pc.yellow(error.message));
+  } else {
+    console.error(pc.red(error instanceof Error ? error.message : String(error)));
+  }
   process.exitCode = 1;
 });

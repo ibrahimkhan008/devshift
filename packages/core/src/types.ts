@@ -89,6 +89,8 @@ export interface RestoreOptions {
   mode: RestoreMode;
   remap?: string[];
   password?: string;
+  /** Restore only these application ids from the package. Default: every app the package contains. */
+  apps?: string[];
   onProgress?: (message: string) => void;
 }
 
