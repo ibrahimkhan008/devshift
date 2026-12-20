@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import fs from "node:fs";
+import os from "node:os";
 import process from "node:process";
 import path from "node:path";
 import { createRequire } from "node:module";
@@ -45,6 +46,94 @@ const CLI_VERSION: string = (() => {
     return GENERATOR_VERSION;
   }
 })();
+
+// ---------------------------------------------------------------------------
+// Update notification — tell the user when a newer devshift is on npm.
+// Checked at most once per 24 h (cached in the OS temp dir), fails silently
+// when offline, and is skipped for CI / NO_UPDATE_NOTIFIER / explicit opt-out.
+// ---------------------------------------------------------------------------
+const UPDATE_CHECK_URL = "https://registry.npmjs.org/devshift/latest";
+const UPDATE_CHECK_CACHE = path.join(os.tmpdir(), "devshift-update-check.json");
+const UPDATE_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
+
+interface UpdateCheckCache {
+  checkedAt: number;
+  latest?: string;
+}
+
+function readUpdateCache(): UpdateCheckCache | null {
+  try {
+    const raw = JSON.parse(fs.readFileSync(UPDATE_CHECK_CACHE, "utf8")) as UpdateCheckCache;
+    return typeof raw.checkedAt === "number" ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeUpdateCache(latest: string): void {
+  try {
+    const cache: UpdateCheckCache = { checkedAt: Date.now(), latest };
+    fs.writeFileSync(UPDATE_CHECK_CACHE, JSON.stringify(cache));
+  } catch {
+    // a read-only temp dir must never break the CLI
+  }
+}
+
+/** True when `a` is semver-greater than `b` (numeric x.y.z comparison). */
+function isNewerVersion(a: string, b: string): boolean {
+  const pa = a.split(".").map((n) => Number.parseInt(n, 10) || 0);
+  const pb = b.split(".").map((n) => Number.parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const x = pa[i] ?? 0;
+    const y = pb[i] ?? 0;
+    if (x !== y) return x > y;
+  }
+  return false;
+}
+
+async function fetchLatestVersion(): Promise<string | null> {
+  try {
+    const res = await fetch(UPDATE_CHECK_URL, {
+      headers: { accept: "application/vnd.npm.install-v1+json" },
+      signal: AbortSignal.timeout(2500),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { version?: unknown };
+    return typeof data.version === "string" && data.version.length > 0 ? data.version : null;
+  } catch {
+    return null; // offline, timeout, registry hiccup — never bother the user
+  }
+}
+
+/** Print a one-line notice on stderr when a newer version is published. */
+async function runUpdateCheck(): Promise<void> {
+  try {
+    if (
+      process.env.NO_UPDATE_NOTIFIER ||
+      process.env.DEVSHIFT_NO_UPDATE_CHECK ||
+      process.env.CI
+    ) {
+      return;
+    }
+    const cache = readUpdateCache();
+    let latest: string | null;
+    if (cache?.latest && Date.now() - cache.checkedAt < UPDATE_CHECK_INTERVAL_MS) {
+      latest = cache.latest;
+    } else {
+      latest = await fetchLatestVersion();
+      if (latest) writeUpdateCache(latest);
+    }
+    if (latest && isNewerVersion(latest, CLI_VERSION)) {
+      console.error(
+        pc.yellow(
+          `\n↟ Update available: devshift ${latest} (you are on ${CLI_VERSION}) — update: npm install -g devshift`,
+        ),
+      );
+    }
+  } catch {
+    // notification is best-effort; nothing here may ever fail a command
+  }
+}
 
 const adapters = [
   zcodeAdapter,
@@ -513,7 +602,21 @@ program
       );
 
       const chosen = candidates.filter(([, adapter]) => selectedIds.includes(adapter.id));
-      const totalBytes = chosen.reduce((sum, [tool]) => sum + tool.data.totalBytes, 0);
+      // Estimate what will actually be PACKAGED (same classification rules the
+      // engine applies) — not the raw discovered size, which includes caches,
+      // logs and other regenerable data that never travels.
+      let totalBytes = 0;
+      for (const [, adapter] of chosen) {
+        const inventory = await buildInventory(adapter, getHome());
+        for (const item of inventory.items) {
+          const packaged =
+            item.exists &&
+            item.classification !== "regenerable" &&
+            item.classification !== "unsupported" &&
+            !(item.classification === "sensitive" && !opts.includeSensitive);
+          if (packaged) totalBytes += item.sizeBytes ?? 0;
+        }
+      }
 
       // Nothing has been touched yet — show the exact scope and confirm.
       console.log("");
@@ -530,7 +633,7 @@ program
       if (notMigratable.length > 0) {
         console.log(pc.dim(`  Detected but not migratable yet: ${notMigratable.join(", ")} — adapters unverified or pending`));
       }
-      console.log(`  Estimated:  ${formatBytes(totalBytes)}`);
+      console.log(`  Estimated:  ${formatBytes(totalBytes)} to be packaged`);
       console.log(
         opts.includeSensitive
           ? pc.yellow("  Sensitive:  INCLUDED (credentials travel in the package)")
@@ -725,7 +828,10 @@ program
     if (!result.ok) process.exitCode = 1;
   });
 
-program.parseAsync(process.argv).catch((error: unknown) => {
+program
+  .parseAsync(process.argv)
+  .then(() => runUpdateCheck())
+  .catch((error: unknown) => {
   if (error instanceof NonInteractiveError) {
     console.error(pc.yellow(error.message));
   } else {
