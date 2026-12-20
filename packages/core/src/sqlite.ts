@@ -120,6 +120,43 @@ export interface ColumnRemap {
 }
 
 /**
+ * Strip whole tables (e.g. credential stores) from a SNAPSHOT copy of a
+ * database. Runs on the packaged copy only — the source machine's database
+ * is never touched. Used so a migration package carries conversations but
+ * not the login secrets embedded inside the same database file; the
+ * application simply asks the user to sign in again after a restore.
+ * Returns the number of rows removed across all tables.
+ */
+export function stripTablesFromSnapshot(dbPath: string, tables: string[]): number {
+  if (tables.length === 0) return 0;
+  let removed = 0;
+  let db: DatabaseSync | undefined;
+  try {
+    db = new DatabaseSync(dbPath);
+    for (const table of tables) {
+      if (!IDENTIFIER_RE.test(table)) throw new Error(`Unsafe table name: ${table}`);
+      try {
+        const row = db.prepare(`SELECT COUNT(*) AS n FROM "${table}"`).get() as
+          | { n: number }
+          | undefined;
+        const before = row ? Number(row.n) : 0;
+        if (before > 0) {
+          db.exec(`DELETE FROM "${table}"`);
+          removed += before;
+        }
+      } catch {
+        /* table missing in this schema version — nothing to strip */
+      }
+    }
+  } catch {
+    /* unreadable snapshot — leave as-is; the manifest records the attempt */
+  } finally {
+    db?.close();
+  }
+  return removed;
+}
+
+/**
  * Rewrite absolute paths inside live columns of a restored SQLite database.
  * Missing tables/columns are skipped (schema drift between versions must
  * not fail a restore). Returns the number of updated rows.

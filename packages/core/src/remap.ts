@@ -80,3 +80,59 @@ export function applyTextRemap(
   walk(root);
   return changed;
 }
+
+/**
+ * Rewrite machine paths in an EXPLICIT list of files — for adapters whose
+ * data spans several roots (e.g. OpenCode's `~/.local/share` +
+ * `~/.config`) where walking a common ancestor would sweep unrelated data.
+ * Same raw + JSON-escaped replacement rules as {@link applyTextRemap}.
+ * Returns the number of files changed.
+ */
+export function remapTextFiles(files: string[], mappings: PathMapping[]): number {
+  if (mappings.length === 0) return 0;
+  let changed = 0;
+  for (const file of files) {
+    let content: string;
+    try {
+      if (!fs.existsSync(file) || !fs.statSync(file).isFile()) continue;
+      content = fs.readFileSync(file, "utf8");
+    } catch {
+      continue; // unreadable or not valid UTF-8 — leave untouched
+    }
+    let updated = content;
+    for (const mapping of mappings) {
+      if (!mapping.from) continue;
+      updated = updated.replaceAll(mapping.from, mapping.to);
+      const fromEscaped = escaped(mapping.from);
+      if (fromEscaped !== mapping.from) {
+        updated = updated.replaceAll(fromEscaped, escaped(mapping.to));
+      }
+    }
+    if (updated !== content) {
+      fs.writeFileSync(file, updated, "utf8");
+      changed++;
+    }
+  }
+  return changed;
+}
+
+/** Collect files under `dir` matching an extension (case-insensitive), recursively. */
+export function collectFiles(dir: string, extensions: Set<string>): string[] {
+  const out: string[] = [];
+  if (!fs.existsSync(dir)) return out;
+  const walk = (d: string): void => {
+    let entries;
+    try {
+      entries = fs.readdirSync(d, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const full = path.join(d, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.isFile() && extensions.has(path.extname(entry.name).toLowerCase())) out.push(full);
+    }
+  };
+  walk(dir);
+  return out;
+}

@@ -169,11 +169,11 @@ describe("engine end-to-end (simulated second machine)", () => {
   });
 
   it("refuses to export adapters that are not verified", async () => {
-    const { claudeCodeAdapter } = await import("@devshift/adapter-claude-code");
+    const { geminiCliAdapter } = await import("@devshift/adapter-gemini-cli");
     const home = newDir("ref-");
     await expect(
-      exportPackages([claudeCodeAdapter], home, {
-        apps: ["claude-code"],
+      exportPackages([geminiCliAdapter], home, {
+        apps: ["gemini-cli"],
         includeSensitive: false,
         output: path.join(home, "x.zip"),
       }),

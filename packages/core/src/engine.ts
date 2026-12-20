@@ -6,7 +6,7 @@ import { getSourceUsername } from "./paths.js";
 import { DevshiftPackage, writePackage } from "./package.js";
 import { GENERATOR_NAME, GENERATOR_VERSION, Manifest, ManifestApplication } from "./manifest.js";
 import { buildInventory } from "./scanner.js";
-import { integrityCheck, snapshotDatabase } from "./sqlite.js";
+import { integrityCheck, snapshotDatabase, stripTablesFromSnapshot } from "./sqlite.js";
 import { parseRemapArgs } from "./remap.js";
 import {
   AppVerifyResult,
@@ -89,7 +89,15 @@ export async function exportPackages(
         if (item.kind === "sqlite-db") {
           log(`${adapter.name}: snapshotting ${item.relPath} (consistent copy of live database)…`);
           await snapshotDatabase(src, dest);
-          dbSnapshots.push({ sourceRelPath: item.relPath, method: "VACUUM INTO" });
+          let method = "VACUUM INTO";
+          if (item.sanitizeTables && item.sanitizeTables.length > 0) {
+            const removed = stripTablesFromSnapshot(dest, item.sanitizeTables);
+            method += ` (stripped: ${item.sanitizeTables.join(", ")} — ${removed} row(s))`;
+            if (removed > 0) {
+              log(`${adapter.name}: stripped ${removed} credential row(s) from the package copy of ${item.relPath}`);
+            }
+          }
+          dbSnapshots.push({ sourceRelPath: item.relPath, method });
         } else if (item.kind === "file") {
           fs.mkdirSync(path.dirname(dest), { recursive: true });
           fs.copyFileSync(src, dest);

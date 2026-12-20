@@ -32,6 +32,12 @@ export interface ItemDecl {
   excludes?: string[];
   /** True when the data embeds absolute paths from the source machine. */
   containsMachinePaths?: boolean;
+  /**
+   * For `sqlite-db` items: tables stripped from the packaged SNAPSHOT only
+   * (e.g. credential stores embedded in the same database file). The source
+   * machine is never modified; the manifest records the stripping.
+   */
+  sanitizeTables?: string[];
   note?: string;
 }
 
