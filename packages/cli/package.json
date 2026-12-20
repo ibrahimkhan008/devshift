@@ -1,6 +1,6 @@
 {
   "name": "devshift",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "license": "MIT",
   "description": "Migrate your AI coding environment (conversations, sessions, skills, config) between computers. Discovers 80+ AI CLIs and IDEs; migrates only what you select. Local-first, no cloud.",
