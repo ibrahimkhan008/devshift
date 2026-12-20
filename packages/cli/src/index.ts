@@ -26,6 +26,7 @@ import {
   setHomeOverride,
   verifyPackage,
 } from "@devshift/core";
+import { antigravityAdapter } from "@devshift/adapter-antigravity";
 import { claudeCodeAdapter } from "@devshift/adapter-claude-code";
 import { codexAdapter } from "@devshift/adapter-codex";
 import { geminiCliAdapter } from "@devshift/adapter-gemini-cli";
@@ -137,6 +138,7 @@ async function runUpdateCheck(): Promise<void> {
 
 const adapters = [
   zcodeAdapter,
+  antigravityAdapter,
   claudeCodeAdapter,
   geminiCliAdapter,
   codexAdapter,
@@ -198,8 +200,12 @@ async function requireSelection(
     const known = new Set(items.map((i) => i.id));
     const unknown = wanted.filter((w) => !known.has(w));
     if (unknown.length > 0) {
+      const available = items.map((i) => i.id);
       throw new Error(
-        `unknown or unavailable ${what}: ${unknown.join(", ")} — run \`devshift scan\` to see what is available`,
+        `unknown or unavailable ${what}: ${unknown.join(", ")}` +
+          (available.length > 0
+            ? ` — available: ${available.join(", ")}`
+            : ` — nothing is migratable here; run \`devshift scan\``),
       );
     }
     return wanted;
@@ -543,10 +549,17 @@ program
 /** Adapter-backed tools that actually hold data — the only exportable sources. */
 function selectableAdapters(report: DiscoveryReport): Array<[DiscoveredTool, (typeof adapters)[number]]> {
   const out: Array<[DiscoveredTool, (typeof adapters)[number]]> = [];
+  const seenAdapters = new Set<string>();
   for (const tool of report.tools) {
     if (!tool.definition.adapterId || !tool.data.detected) continue;
+    // Several registry entries can share one adapter (e.g. Antigravity CLI
+    // and the Antigravity IDE both live under ~/.gemini) — offer it once.
+    if (seenAdapters.has(tool.definition.adapterId)) continue;
     const adapter = adapters.find((a) => a.id === tool.definition.adapterId);
-    if (adapter?.verified) out.push([tool, adapter]);
+    if (adapter?.verified) {
+      seenAdapters.add(tool.definition.adapterId);
+      out.push([tool, adapter]);
+    }
   }
   return out;
 }

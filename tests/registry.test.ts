@@ -14,6 +14,7 @@ import { claudeCodeAdapter } from "@devshift/adapter-claude-code";
 import { codexAdapter } from "@devshift/adapter-codex";
 import { geminiCliAdapter } from "@devshift/adapter-gemini-cli";
 import { opencodeAdapter } from "@devshift/adapter-opencode";
+import { antigravityAdapter } from "@devshift/adapter-antigravity";
 
 const adapters: MigrationAdapter[] = [
   zcodeAdapter,
@@ -21,6 +22,7 @@ const adapters: MigrationAdapter[] = [
   codexAdapter,
   geminiCliAdapter,
   opencodeAdapter,
+  antigravityAdapter,
 ];
 const adapterIds = new Set(adapters.map((a) => a.id));
 const categories: ToolCategory[] = ["terminal-agent", "ide", "orchestrator", "universal"];

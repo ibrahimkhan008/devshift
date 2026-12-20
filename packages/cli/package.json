@@ -1,6 +1,6 @@
 {
   "name": "devshift",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "type": "module",
   "license": "MIT",
   "description": "Migrate your AI coding environment (conversations, sessions, skills, config) between computers. Discovers 80+ AI CLIs and IDEs; migrates only what you select. Local-first, no cloud.",
@@ -46,6 +46,7 @@
     "picocolors": "^1.1.0"
   },
   "devDependencies": {
+    "@devshift/adapter-antigravity": "0.1.0",
     "@devshift/adapter-claude-code": "0.1.0",
     "@devshift/adapter-codex": "0.1.0",
     "@devshift/adapter-gemini-cli": "0.1.0",

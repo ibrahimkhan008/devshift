@@ -1,0 +1,15 @@
+{
+  "name": "@devshift/adapter-antigravity",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "MIT",
+  "description": "DevShift adapter for Google Antigravity (CLI + IDE hub under ~/.gemini; verified end-to-end).",
+  "exports": {
+    ".": "./dist/index.js"
+  },
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "dependencies": {
+    "@devshift/core": "0.1.0"
+  }
+}
