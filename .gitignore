@@ -1,0 +1,7 @@
+node_modules/
+dist/
+*.tsbuildinfo
+*.log
+.vitest/
+devshift-backup-*.zip
+*.dsm.zip

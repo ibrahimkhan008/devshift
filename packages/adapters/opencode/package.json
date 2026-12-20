@@ -1,0 +1,15 @@
+{
+  "name": "@devshift/adapter-opencode",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "MIT",
+  "description": "DevShift adapter for OpenCode (detect/inspect only — not yet verified).",
+  "exports": {
+    ".": "./dist/index.js"
+  },
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "dependencies": {
+    "@devshift/core": "0.1.0"
+  }
+}

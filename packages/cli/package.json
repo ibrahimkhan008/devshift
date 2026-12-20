@@ -1,0 +1,25 @@
+{
+  "name": "@devshift/cli",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "MIT",
+  "description": "DevShift CLI — migrate your AI coding assistant environment and conversation history between computers.",
+  "bin": {
+    "devshift": "./dist/index.js"
+  },
+  "exports": {
+    ".": "./dist/index.js"
+  },
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "dependencies": {
+    "@devshift/adapter-claude-code": "0.1.0",
+    "@devshift/adapter-codex": "0.1.0",
+    "@devshift/adapter-gemini-cli": "0.1.0",
+    "@devshift/adapter-opencode": "0.1.0",
+    "@devshift/adapter-zcode": "0.1.0",
+    "@devshift/core": "0.1.0",
+    "commander": "^13.0.0",
+    "picocolors": "^1.1.0"
+  }
+}
