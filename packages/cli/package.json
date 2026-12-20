@@ -1,20 +1,17 @@
 {
-  "name": "@devshift/cli",
+  "name": "devshift",
   "version": "0.1.0",
   "type": "module",
   "license": "MIT",
-  "description": "DevShift CLI — migrate your AI coding environment (conversations, sessions, skills, config) between computers. Discovers 80+ AI CLIs and IDEs; migrates only what you select.",
+  "description": "Migrate your AI coding environment (conversations, sessions, skills, config) between computers. Discovers 80+ AI CLIs and IDEs; migrates only what you select. Local-first, no cloud.",
   "bin": {
-    "devshift": "./dist/devshift.js"
+    "devshift": "dist/devshift.js"
   },
   "files": [
     "dist/devshift.js",
     "README.md",
     "LICENSE"
   ],
-  "exports": {
-    ".": "./dist/devshift.js"
-  },
   "engines": {
     "node": ">=24.0.0"
   },
@@ -22,13 +19,16 @@
     "ai",
     "cli",
     "migration",
+    "agent",
     "claude-code",
     "codex",
     "gemini-cli",
     "opencode",
     "zcode",
+    "cursor",
     "conversation-history",
-    "developer-tools"
+    "developer-tools",
+    "environment"
   ],
   "repository": {
     "type": "git",
