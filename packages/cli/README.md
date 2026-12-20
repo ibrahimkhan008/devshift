@@ -14,45 +14,148 @@ npx devshift scan
 
 ---
 
-## Why DevShift exists
+# How DevShift works
 
-Switching computers — or juggling several AI coding tools — means losing your history: chat sessions, tool-call transcripts, agent state, skills, memories, configuration. Backing up "the config folder" fails in four predictable ways:
+## The problem it solves
 
-1. **Live SQLite databases corrupt** when copied as plain files (they write ahead-of-time logs that a raw copy tears apart).
-2. **Credentials are machine-bound and dangerous** to carry blindly.
-3. **Caches and logs bloat** the backup to gigabytes of useless data.
-4. **Absolute paths break** — every recorded `C:\Users\OldName\project` dies on a machine named differently.
+AI coding assistants keep their most valuable data — conversation history, tool-call transcripts, agent state, skills, memories — inside your user profile. When you switch computers, four things destroy a naive "copy the folder" backup:
 
-DevShift solves each one specifically: consistent database snapshots, credentials excluded unless you opt in, caches always skipped, and a `--remap` system that rewrites old paths inside configs **and** session databases.
+1. **Live SQLite databases corrupt.** Assistants store sessions in write-ahead-logging SQLite databases. A raw file copy mid-write tears transactions apart; the restored history is truncated or the file is unusable.
+2. **Credentials are dangerous baggage.** Sign-in tokens and keys travel silently in config folders and end up in backups, cloud drives, and shared machines.
+3. **Caches bloat everything.** Image caches, logs, and temp folders routinely turn a 100 MB of real history into a 5 GB archive.
+4. **Absolute paths break.** Session records store `C:\Users\OldName\projects\app`. On the new machine those paths point nowhere, and old conversations stop opening their projects.
 
-## Who it is for
+DevShift addresses each one with a specific mechanism instead of hoping for the best.
 
-| You | DevShift gives you |
-|---|---|
-| **A developer switching to a new PC** | One zip with your entire AI coding history, restored and verified on the new machine |
-| **A power user running several AI tools** (ZCode + Claude Code + Codex + OpenCode + …) | A single command that finds them all and migrates only the ones you pick |
-| **A consultant / IT admin setting up machines** | Scriptable, non-interactive commands (`--apps`, `--yes`, `--json`), verification with exit codes, encrypted transfer packages |
-| **A cautious person** | Read-only scanning, explicit previews, confirmations, rollback of anything overwritten, and honest "not supported yet" labels instead of fake guarantees |
+## The journey — a complete migration, narrated
 
-## How it works (the 30-second tour)
+What follows is one full migration of **ZCode** from an old computer (`C:\Users\ibrahim`) to a new computer, exactly as it happens in a terminal. Every command's chapter below expands on what you see here.
 
+**Chapter 1 — Look before you leap.** On the old computer, ask DevShift what exists:
+
+```console
+$ npx devshift scan
+
+DevShift — Agent Discovery
+Home: C:\Users\ibrahim
+
+Registered 82 tools · installed 8 · with data 49 · verified adapters 1
+
+Data found:
+  ● ZCode (zcode) — terminal-agent — verified
+      config: ~/.zcode 2.5 GB (size truncated)
+      conversations: ~/.zcode/cli/db/db.sqlite 0 B
+      conversations: ~/.zcode/cli/artifacts 605.3 MB
+      skills: ~/.zcode/skills 98.4 KB
+      sessions=568 · messages=60893 · parts=205397 · todos=2044
 ```
-Registry        →  Discovery      →  Selection     →  Preview  →  Export  →  Transfer  →  Import  →  Verify
-(82 known         (find tools        (you pick        (exact      (one zip,              (restore    (checksums,
- tools + their     + their data,      what to          scope,      consistent             only what   DB integrity,
- storage paths)    read-only)         migrate)         confirm)    DB snapshots)          you chose)  counters)
+
+DevShift checked **82 tools it knows about** against this machine. It found ZCode's data (2.5 GB of it, including 568 sessions), plus Codex, OpenCode, Gemini and others — all reported with sizes, live counters, and an honest migration status. Nothing was touched: scanning is strictly read-only.
+
+**Chapter 2 — See exactly what would travel.**
+
+```console
+$ npx devshift preview --apps zcode
+
+ZCode (zcode) — verified
+  Root: C:\Users\ibrahim\.zcode
+  Stats: sessions=568 · messages=60893 · parts=205397
+  Would package: 2.4 GB
+  Sensitive (excluded; use --include-sensitive): 1.2 KB
+  Planned items:
+    ✓ cli/db/db.sqlite                ← will be snapshotted
+    ✓ cli/artifacts/                  ← will be copied
+    ✓ skills/                         ← will be copied
+    ✗ v2/credentials.json (sensitive) ← excluded, on purpose
+    ✗ tmp/ (regenerable)              ← skipped, on purpose
 ```
 
-- The **registry** is bundled inside the CLI (82 tools, offline): for every known tool it stores the executables, per-platform data paths, npm package names, environment overrides, and what migration can honestly do.
-- The **discovery engine** checks PATH directories, package-manager bins, data directories and env overrides — without creating or changing anything.
-- **Nothing migrates unless you select it.** Discovery is comprehensive; migration is strictly selective.
-- Export writes a versioned `manifest.json` + `checksums.json` (SHA-256) + each app's data in its **native format** — conversations are never converted to lossy text dumps.
-- Import verifies checksums **before** touching disk, rolls back anything it overwrites, and never merges databases.
-- Verify re-reads everything and proves the restore.
+Every file is accounted for before anything happens: what's in, what's out, and why.
+
+**Chapter 3 — Create the package.**
+
+```console
+$ npx devshift export --apps zcode
+
+Migration preview
+  Selected:   ZCode
+  Excluded:   Claude Code, OpenAI Codex CLI, OpenCode, Gemini CLI
+  Estimated:  2.4 GB
+  Sensitive:  excluded (use --include-sensitive to override)
+  Nothing has been modified yet.
+Start export? [y/N] y
+
+ZCode: snapshotting cli/db/db.sqlite (consistent copy of live database)…
+ZCode: copying cli/artifacts/…
+ZCode: copying skills/…
+
+Package created: devshift-backup-2026-12-21-034001.zip
+  Size: 604.8 MB
+  Applications: zcode
+```
+
+One confirmation, then the magic: the session database was captured with **`VACUUM INTO`** — a bit-wise consistent snapshot taken *while ZCode was still running*. The result is a single 604.8 MB zip (the 2.4 GB shrinks because caches were skipped and the zip compresses). Inside it: `manifest.json` (what was taken, from where), `checksums.json` (a SHA-256 for every file), and `data/zcode/…` in ZCode's own native format — not a lossy text export.
+
+**Chapter 4 — Carry it.** Copy the zip to the new computer: USB stick, cloud drive, `scp` — it is one ordinary file. Encrypt it on export (`--encrypt`) if it travels through someone else's cloud.
+
+**Chapter 5 — Restore on the new computer.**
+
+```console
+$ npx devshift import devshift-backup-2026-12-21-034001.zip
+
+Which applications do you want to restore?
+  ❯ ○ ZCode  (604.8 MB · sessions=568)      ← space to select, enter to confirm
+
+Restore plan
+  ZCode: destination ~/.zcode will be created —
+         the application itself is not installed here
+Existing files will be backed up to a rollback directory and replaced. Continue? [y/N] y
+
+Restoring ZCode → C:\Users\newname\.zcode
+Restored: zcode
+```
+
+The import showed what the package *actually contains*, let you choose, declared the plan, and only then wrote files. Because `~/.zcode` didn't exist on the new machine, it was created — and the report says precisely that: *destination prepared*, not *application installed*.
+
+**Chapter 6 — Fix the old machine's paths.** The restored database still remembers `C:\Users\ibrahim\projects\…` from the old computer:
+
+```console
+$ npx devshift import devshift-backup-2026-12-21-034001.zip --apps zcode --yes --remap "C:\Users\ibrahim=C:\Users\newname"
+
+Restored: zcode
+  Remap (zcode): 14 text file(s), 348 DB row(s)
+```
+
+The remap rewrote old absolute paths to new ones — inside text configs **and** inside the session database's path columns. Old conversations now open their projects on the new machine.
+
+**Chapter 7 — Prove it worked.**
+
+```console
+$ npx devshift verify devshift-backup-2026-12-21-034001.zip
+
+zcode:
+  DB cli/db/db.sqlite: integrity ok
+  DB v2/tasks-index.sqlite: integrity ok
+  Result: OK
+
+Verify: PASS
+```
+
+Every file re-hashed against the manifest, every database run through SQLite's `integrity_check`, every counter (568 sessions, 60,893 messages) compared against what export measured. `Verify: PASS` is evidence, not a claim.
 
 ---
 
-## Install
+## What DevShift will not do
+
+- It will **not** migrate a tool it has not verified. Unverified tools show up in scans with honest labels (`detection only`, `data found (no adapter)`) and export refuses them. A green light is earned, not assumed.
+- It will **not** migrate everything automatically. You select applications — one, several, or all — and confirm before anything happens. A machine with 50 detected tools migrates exactly the ones you pick.
+- It will **not** silently carry credentials. Sensitive files are excluded unless you pass `--include-sensitive`, and the package then announces that it contains them.
+- It will **not** overwrite carelessly. Replace mode moves every overwritten file into a rollback directory first; merge mode keeps existing files; databases are never merged, because merging two session histories corrupts both.
+- It will **not** phone home. No account, no cloud, no telemetry. The registry of 82 tools is bundled inside the CLI and works offline.
+
+---
+
+# Installation
 
 Requires **Node.js ≥ 24** (uses the built-in `node:sqlite`). No native dependencies.
 
@@ -66,132 +169,106 @@ npm install -g devshift
 
 ---
 
-## Quick start — migrate ZCode from this PC to a new PC
+# The commands
 
-**1 · On the old computer — create the package:**
-
-```bash
-npx devshift export --apps zcode
-# → devshift-backup-2026-12-21-0340.zip
-```
-
-Interactive instead: `npx devshift export` opens a selectable list showing sizes and counts — e.g. `ZCode: 568 sessions · 60,589 messages · 2.5 GB`.
-
-**2 · Move the one `.zip` file** to the new computer (USB, cloud drive, `scp` — your choice). Add `--encrypt` on step 1 if it travels through cloud storage.
-
-**3 · On the new computer — restore:**
-
-```bash
-npx devshift import devshift-backup-2026-12-21-0340.zip
-```
-
-You'll pick which applications to restore and confirm the plan. Scripted version:
-
-```bash
-npx devshift import devshift-backup-....zip --apps zcode --mode replace --yes
-```
-
-**4 · Fix absolute paths from the old machine (usually needed):**
-
-```bash
-npx devshift import devshift-backup-....zip --remap "C:\Users\OldName=C:\Users\NewName"
-```
-
-**5 · Verify the result:**
-
-```bash
-npx devshift verify devshift-backup-....zip
-# → Verify: PASS
-```
+Six commands, one story: **scan → preview → export → (move the file) → import → verify**.
+Each chapter below gives the definition, the syntax, a worked example, and the full option list.
 
 ---
 
-# Command reference
+## 1 · `devshift scan`
 
-Six commands, one mental model: **scan → preview → export → (move file) → import → verify**. Every command accepts `--help` and the global `--home <dir>` override (see [Simulating a second computer](#global-option--simulating-a-second-computer)).
+> **Definition.** The discovery command. It checks every tool in the bundled registry against this computer — executables, data directories, environment overrides, app installations — and reports where each tool's data lives, how large it is, and whether DevShift can migrate it. It is strictly read-only: scanning never creates, moves, deletes, exports or restores anything.
 
----
-
-## `devshift scan`
-
-### What it is
-The discovery command. It walks the bundled 82-tool registry and reports which tools exist on **this** computer, where their data lives, how big it is, and whether DevShift can migrate it.
-
-### What it is for
-Answering "what would I even migrate?" before committing to anything. It is the read-only map of your machine's AI tool landscape.
-
-### Who it is for
-Everyone, always, first. If you are unsure what AI tools are installed — or where a tool put its data — start here.
-
-### How it works
-Four independent detection layers, merged per tool:
-
-1. **Executable discovery** — indexes every filename in your `PATH` directories plus known package-manager bin dirs (npm, pnpm, bun, cargo, pipx, volta, scoop, Homebrew) once, then matches all tools against that index (fast — no process is spawned per tool).
-2. **Data-directory discovery** — checks each tool's documented storage paths from the registry (e.g. `~/.claude`, `%APPDATA%/Cursor`, `~/.config/opencode`).
-3. **Environment overrides** — tools that can relocate their root (e.g. `CODEX_HOME`, `CLAUDE_CONFIG_DIR`) are resolved from the environment first.
-4. **App installation evidence** — desktop IDEs are additionally checked in their install locations (`%LOCALAPPDATA%/Programs/...`, `/Applications`, `/opt`).
-
-Sizes are measured by walking each existing data directory (capped at 25,000 files per directory — huge caches show `size truncated` instead of hanging). Directories shared by many tools (like the universal `~/.agents/skills`) are marked `shared` and never counted as a tool's own data. **Nothing is created, moved, deleted or exported.**
-
-### Usage
+**Syntax**
 
 ```bash
-devshift scan
+devshift scan [--deep] [--no-sizes] [--json]
 ```
 
-```
-DevShift — Agent Discovery
-Home: C:\Users\ibrahim
+**Worked example**
+
+```console
+$ npx devshift scan                      # scan the current computer
+
+DevShift — Agent Discovery               # the report header
+Home: C:\Users\ibrahim                   # which home was scanned
 
 Registered 82 tools · installed 8 · with data 49 · verified adapters 1
+# ↑ the machine at a glance: how many tools DevShift knows (82),
+#   how many show installation evidence (8), how many hold data (49),
+#   and how many have a fully verified migration adapter (1)
 
 Data found:
   ● ZCode (zcode) — terminal-agent — verified
       config: ~/.zcode 2.5 GB (size truncated)
-      conversations: ~/.zcode/cli/db/db.sqlite 0 B
+      #   every storage path the registry knows for this tool, with its size;
+      #   "size truncated" = the directory exceeded the 25,000-file
+      #   measurement cap instead of making you wait
+      conversations: ~/.zcode/cli/artifacts 605.3 MB
       skills: ~/.zcode/skills 98.4 KB
-      sessions=568 · messages=60893 · parts=205397
-...
+      sessions=568 · messages=60893 · parts=205397 · todos=2044
+      #   live counters — read straight out of the application's own
+      #   database by the verified adapter
+
+  ● OpenAI Codex CLI (codex) — terminal-agent — detection only
+      config: ~/.codex 1.5 GB
+      conversations: ~/.codex/sessions 11.8 MB
+      skills: ~/.agents/skills 80.9 MB shared
+      #   "shared" = the universal agents skills directory that dozens of
+      #   tools read; it does not count as this tool's own data
+
+  ● Qwen Code (qwen-code) — terminal-agent — data found (no adapter)
+      #   data exists, but no migration adapter is verified for it yet
+
+Installed, no data found:
+  ▲ JetBrains IDEs (jetbrains) — C:\Users\ibrahim\AppData\Local\Programs
+      #   installation seen, but nothing to migrate yet
+
+32 registered tools not detected on this computer — run `devshift list` for the full registry.
 ```
 
-### Options
+**How the detection works.** Four layers, merged per tool: (1) a filename index of your `PATH` directories plus known package-manager bins (npm, pnpm, bun, cargo, pipx, volta, scoop, Homebrew) — built once, then matched against all tools; (2) each tool's documented storage paths from the registry; (3) environment overrides such as `CODEX_HOME` and `CLAUDE_CONFIG_DIR`; (4) desktop install locations for IDEs. `--deep` adds Start Menu / Applications listing matches.
+
+**Options**
 
 | Option | Effect |
 |---|---|
-| `--deep` | Also match npm global package names (`@openai/codex`, `@anthropic-ai/claude-code`, …) and Start Menu / Applications entries. Slower; catches custom installs |
+| `--deep` | Also match npm global package names and Start Menu / Applications entries. Slower; catches custom installs |
 | `--no-sizes` | Skip size measurement — fastest scan |
-| `--json` | Machine-readable full report (for scripts and CI) |
-
-### Reading the output
-
-- Migration status per tool: **verified** (proven end-to-end), **detection only** (adapter exists but export is refused), **data found (no adapter)**, **not tested**.
-- Environment-override roots are printed (`env override root: …`) so you can see when a tool stores data somewhere unusual.
+| `--json` | Machine-readable full report for scripts and CI |
 
 ---
 
-## `devshift list`
+## 2 · `devshift list`
 
-### What it is
-The registry browser. Shows all 82 registered tools with their **live** status on this computer — including tools that are *not* installed.
+> **Definition.** The registry browser. It prints all 82 tools DevShift knows — installed or not — with their live status on this machine, their standard storage paths, and documentation links. Where `scan` answers "what is on this computer", `list` answers "what does DevShift support".
 
-### What it is for
-Seeing the full support surface without scanning: what DevShift knows about, each tool's standard paths, and its documentation link. This is the difference between "we know the tool" and "the tool is on this machine".
-
-### Who it is for
-Users deciding whether their tool is supported; contributors checking which entries need adapters; anyone who wants destination paths for a tool they plan to install later.
-
-### How it works
-Loads the bundled registry (offline), resolves each entry's platform paths against your home, and checks existence to decorate rows with status marks. No deep filesystem walking.
-
-### Usage
+**Syntax**
 
 ```bash
-devshift list
-devshift list --installed
-devshift list --category ide
+devshift list [--installed] [--category <name>] [--json]
 ```
 
-Status marks:
+**Worked example**
+
+```console
+$ npx devshift list
+
+DevShift registry — 82 tools (49 with data, 8 installed)
+
+● ZCode              terminal-agent  verified         https://zcode…
+    ~/.zcode          # the tool's primary path, shown under each row
+● Claude Code        terminal-agent  detection only   https://docs.anthropic.com/en/docs/claude-code
+    ~/.claude
+● OpenAI Codex CLI   terminal-agent  detection only   https://developers.openai.com/codex/cli
+    ~/.codex
+○ Kiro CLI           terminal-agent  not tested
+    ~/.kiro           # ○ = not on this computer — but DevShift still knows
+                      # exactly where its data would live on a new machine
+```
+
+**Reading the marks**
 
 | Mark | Meaning |
 |---|---|
@@ -199,7 +276,7 @@ Status marks:
 | `▲` | installed (executable / app found) but no data yet |
 | `○` | not detected here — still registered, still has known destination paths |
 
-### Options
+**Options**
 
 | Option | Effect |
 |---|---|
@@ -209,35 +286,37 @@ Status marks:
 
 ---
 
-## `devshift preview`
+## 3 · `devshift preview`
 
-### What it is
-A dry run of the export, per file.
+> **Definition.** A dry run of the export, per file. It runs the same inventory the export uses — measuring and classifying every declared item — and prints exactly what would be packaged, what would be excluded, and why. It writes nothing.
 
-### What it is for
-Knowing **exactly** what would go into the package — every file, its size, its classification, and why anything is excluded — before anything is written.
-
-### Who it is for
-Careful users auditing what leaves the machine; anyone about to hand a package to someone else; script authors validating selections.
-
-### How it works
-Runs the same inventory the export uses — every declared item is measured and classified (`portable`, `machine-specific`, `sensitive`, `regenerable`, `unsupported`) — but writes nothing.
-
-### Usage
+**Syntax**
 
 ```bash
-devshift preview --apps zcode
-devshift preview                # interactive picker
+devshift preview [--apps <ids>] [--include-sensitive] [--json]
 ```
 
-Each existing item prints with a mark:
+**Worked example**
 
-| Mark | Meaning |
-|---|---|
-| `✓` | will be packaged |
-| `✗` | excluded — the reason is shown in parentheses (`sensitive`, `regenerable`, `unsupported`) |
+```console
+$ npx devshift preview --apps zcode
 
-### Options
+ZCode (zcode) — verified                # the adapter status
+  Root: C:\Users\ibrahim\.zcode         # the data root that was measured
+  Stats: sessions=568 · messages=60893 · parts=205397
+  Would package: 2.4 GB                 # the real export estimate
+  Sensitive (excluded; use --include-sensitive): 1.2 KB
+  Planned items:
+    ✓ cli/db/db.sqlite  2.1 GB          # ✓ = will be packaged (DB → consistent snapshot)
+    ✓ cli/artifacts/    605.3 MB        # a trailing / means a directory
+    ✓ skills/           98.4 KB
+    ✗ v2/credentials.json  1.2 KB (sensitive)
+                                        # ✗ = excluded; the reason is in parentheses
+    ✗ cli/image-cache/     44.2 MB (regenerable)
+                                        # caches are skipped on principle
+```
+
+**Options**
 
 | Option | Effect |
 |---|---|
@@ -247,123 +326,175 @@ Each existing item prints with a mark:
 
 ---
 
-## `devshift export`
+## 4 · `devshift export`
 
-### What it is
-The packaging command. Creates **one self-contained zip** holding the selected applications' data in their native formats.
+> **Definition.** The packaging command. It creates one self-contained zip containing the selected applications' data in their **native formats** — live databases captured as consistent snapshots, caches skipped, credentials excluded unless explicitly requested — together with a manifest describing everything and SHA-256 checksums for every file.
 
-### What it is for
-The "old computer" half of a migration. The output is a single file you carry anywhere — USB stick, cloud drive, `scp`.
-
-### Who it is for
-Anyone leaving a machine (or snapshotting one before a reinstall); IT admins preparing standard developer setups.
-
-### How it works
-
-1. Discover → you **select** applications (interactive multi-select, or `--apps`).
-2. A **preview summary** is printed: selected, excluded, estimated size, sensitive-data note, and the line *"Nothing has been modified yet."* → explicit **confirm** (skipped with `--yes`).
-3. Each selected app's items are staged according to classification: portable and machine-specific data is copied; **sensitive data only with `--include-sensitive`**; **regenerable caches always skipped**.
-4. Every SQLite database is snapshotted with **`VACUUM INTO`** — a bit-wise consistent copy that is correct even while the application is running and writing. This is the step that makes "just copy the folder" fail and DevShift work.
-5. `manifest.json` (source machine, classifications, counters) and `checksums.json` (SHA-256 per file) are written, then everything is zipped. With `--encrypt`, the zip is additionally encrypted (scrypt KDF + AES-256-GCM).
-
-Export **refuses unverified adapters** on purpose — DevShift never ships data migration it has not proven.
-
-### Usage
+**Syntax**
 
 ```bash
-devshift export                                    # interactive
-devshift export --apps zcode
-devshift export --apps zcode,opencode -o D:\backup.zip
-devshift export --apps zcode --encrypt             # password-protected package
+devshift export [-a|--apps <ids>] [-o|--output <path>]
+                [--include-sensitive] [--encrypt] [--password <pw>]
+                [--yes] [--json]
 ```
 
-### Options
+**Worked example**
+
+```console
+$ npx devshift export --apps zcode
+
+Migration preview                       # the exact scope, before anything happens
+  Selected:   ZCode
+  Excluded:   Claude Code, OpenAI Codex CLI, OpenCode, Gemini CLI
+  #             every other detected tool is named — you can see nothing
+  #             else will be touched
+  Detected but not migratable yet: OpenCode (opencode) — adapters unverified or pending
+  Estimated:  2.4 GB
+  Sensitive:  excluded (use --include-sensitive to override)
+  Nothing has been modified yet.
+Start export? [y/N] y                   # explicit confirmation
+
+ZCode: snapshotting cli/db/db.sqlite (consistent copy of live database)…
+  #   VACUUM INTO — a bit-wise consistent copy of the WAL database,
+  #   correct even while ZCode is running and writing
+ZCode: copying cli/artifacts/…
+ZCode: copying skills/…
+
+Package created: devshift-backup-2026-12-21-034001.zip
+  Size: 604.8 MB                        # smaller than "would package": caches
+  Applications: zcode                   #   skipped + zip compression
+```
+
+**What is inside the package**
+
+```
+devshift-backup-2026-12-21-034001.zip
+├── manifest.json      # format version, source machine, per-file
+│                      #   classifications, live stat counters
+├── checksums.json     # a SHA-256 for every packaged file
+└── data/
+    └── zcode/…        # the application's own native data — never
+                       #   converted to lossy text
+```
+
+**Encrypted variant**
+
+```console
+$ npx devshift export --apps zcode --encrypt
+Package password: ████████████           # input hidden, asked twice
+Package created: devshift-backup-….zip
+```
+
+The whole zip is encrypted (scrypt KDF + AES-256-GCM). Use this whenever the package travels through cloud storage or messaging.
+
+**Options**
 
 | Option | Effect |
 |---|---|
-| `-a, --apps <ids>` | Comma-separated application ids. Omitted → interactive multi-select. **Non-interactive shells must pass this** |
-| `-o, --output <path>` | Output package path. Default: `devshift-backup-<timestamp>.zip` in the current directory |
-| `--include-sensitive` | Include credentials/tokens/private keys. Off by default; if used, keep the package private and delete it after restore |
-| `--encrypt` | Encrypt the package (scrypt + AES-256-GCM). Prompts twice for a password, input hidden |
-| `--password <pw>` | Provide the password non-interactively (weaker; prefer the prompt) |
+| `-a, --apps <ids>` | Comma-separated application ids. Omitted → interactive multi-select. Non-interactive shells **must** pass this |
+| `-o, --output <path>` | Output path. Default: `devshift-backup-<timestamp>.zip` in the current directory |
+| `--include-sensitive` | Include credentials/tokens/private keys. Off by default; the package then says it contains them — keep it private and delete it after restore |
+| `--encrypt` | Encrypt the package (scrypt + AES-256-GCM), interactive password |
+| `--password <pw>` | Password non-interactively (weaker; prefer the prompt) |
 | `--yes` | Skip the confirmation prompt (scripts) |
 | `--json` | Print `{ packagePath, bytes }` at the end |
 
 ---
 
-## `devshift import <package>`
+## 5 · `devshift import <package>`
 
-### What it is
-The restore command. Places the selected applications' data from a package back into the correct native locations on **this** computer.
+> **Definition.** The restore command. It inspects a migration package, lets you choose which of its applications to restore, declares exactly what will happen to each destination, and then places the data into the correct native locations on this computer — with checksums verified before anything touches disk, and every overwritten file rolled back to a safety directory.
 
-### What it is for
-The "new computer" half of a migration — and the safe re-apply path after a reinstall.
-
-### Who it is for
-You, on the new machine; IT admins scripting standardized restores; anyone undoing a bad day via the rollback directory.
-
-### How it works
-
-1. The package is opened and its **real contents** shown (apps, sizes, counters) — you select what to restore from what the package actually contains. **Nothing is preselected.**
-2. A **restore plan** is printed per selected app:
-   - existing data found → `replace` will back it up and overwrite / `merge` will keep it;
-   - nothing there yet → the destination **will be created**, and the report says *"the application itself is not installed here"* — directory preparation is never claimed as installation.
-3. Confirm (unless `--yes`).
-4. Checksums are verified **before** anything touches disk; a failed check aborts the restore.
-5. Files are placed into each app's native structure. In `replace` mode every overwritten file is first **moved into a rollback directory** (`<home>\.devshift-rollback-<timestamp>`) — undo is a copy back. In `merge` mode existing files are kept and only new files are added; **databases are never merged** (merging two session databases would corrupt history — the packaged DB is skipped with a warning instead).
-6. Optional `--remap OLD=NEW` rewrites the old machine's absolute paths — in text configs (both raw and JSON-escaped forms) **and** inside session databases via adapter hooks (e.g. ZCode's `session.directory`, `input_history`).
-7. A final report lists restored apps, rollback location, remap counts, and any adapter notes (e.g. "sign in again — credentials were not migrated").
-
-### Usage
+**Syntax**
 
 ```bash
-devshift import devshift-backup-2026-12-21-0340.zip
-devshift import backup.zip --apps zcode --mode replace --yes
-devshift import backup.zip --remap "C:\Users\Old=C:\Users\New" --remap "D:\proj=E:\proj"
-devshift import encrypted.zip --password "…"      # or let it prompt
+devshift import <package> [-a|--apps <ids>] [--mode replace|merge]
+                  [--remap <old=new>] [--yes] [--password <pw>]
 ```
 
-### Options
+**Worked example — first import on a fresh machine**
+
+```console
+$ npx devshift import devshift-backup-2026-12-21-034001.zip
+
+Which applications do you want to restore?
+  ❯ ○ ZCode  (604.8 MB · sessions=568)
+      #   the menu shows what the package ACTUALLY contains;
+      #   nothing is preselected — unselected apps are never touched.
+      #   space = select, enter = continue
+
+Restore plan
+  ZCode: destination ~/.zcode will be created —
+         the application itself is not installed here
+      #   honest reporting: DevShift prepares the directory, it does
+      #   not pretend to install the application
+
+Existing files will be backed up to a rollback directory and replaced. Continue? [y/N] y
+
+Restoring ZCode → C:\Users\newname\.zcode
+Restored: zcode
+```
+
+**Worked example — re-import with path remapping**
+
+```console
+$ npx devshift import devshift-backup-2026-12-21-034001.zip --apps zcode --yes --remap "C:\Users\ibrahim=C:\Users\newname"
+
+Restored: zcode
+  Rollback of overwritten files: C:\Users\newname\.devshift-rollback-20261221-034512
+      #   every file this import overwrote was first MOVED here —
+      #   undo is a copy back, nothing is lost
+  Remap (zcode): 14 text file(s), 348 DB row(s)
+      #   the old machine's absolute paths were rewritten to the new
+      #   machine's — inside text configs AND inside the session
+      #   database's path columns. Old conversations open their projects again.
+```
+
+**Replace vs merge**
+
+| Mode | Existing file | Existing database |
+|---|---|---|
+| `replace` (default) | moved to the rollback directory, then replaced | replaced (snapshot wins) |
+| `merge` | **kept** — only new files are added | **kept** — the packaged DB is skipped with a warning, because merging two session databases corrupts history |
+
+**Options**
 
 | Option | Effect |
 |---|---|
-| `-a, --apps <ids>` | Restore only these ids from the package. Unselected apps are skipped with a log line — never touched |
-| `--mode <mode>` | `replace` (default, with rollback safety) or `merge` (keep existing; databases never merged) |
-| `--remap <old=new>` | Rewrite source-machine absolute paths; repeatable |
+| `-a, --apps <ids>` | Restore only these ids from the package. Omitted → interactive multi-select among the package's contents |
+| `--mode <mode>` | `replace` (default, with rollback safety) or `merge` (keep existing) |
+| `--remap <old=new>` | Rewrite source-machine absolute paths — repeat for multiple mappings |
 | `--yes` | Skip the replace-mode confirmation |
 | `--password <pw>` | Password for an encrypted package |
 
 ---
 
-## `devshift verify <package>`
+## 6 · `devshift verify <package>`
 
-### What it is
-The proof command. Re-checks a restored environment against the package's manifest.
+> **Definition.** The proof command. It re-checks a restored environment against the package manifest — re-hashing every file, running SQLite's `integrity_check` on every snapshotted database, and comparing live application counters against what export measured. It exits `0` on pass and `1` on any failure, so scripts can rely on it.
 
-### What it is for
-Confidence. "It restored" is a claim; "Verify: PASS" is evidence — every file byte-identical to what was exported, every database structurally sound, every counter matching.
-
-### Who it is for
-Anyone who just imported; IT admins who need scriptable success/failure (`exit code 0` = pass, `1` = fail); anyone auditing an old package against a machine.
-
-### How it works
-Three checks per application:
-
-1. **Checksums** — every packaged file is re-hashed (SHA-256) and compared against `checksums.json`.
-2. **Database integrity** — every snapshotted SQLite database gets `PRAGMA integrity_check`.
-3. **Counters** — live stats (sessions, messages, …) recomputed through the adapter and compared with what export measured.
-
-Results print per app with a final `Verify: PASS` / `Verify: FAIL`.
-
-### Usage
+**Syntax**
 
 ```bash
-devshift verify devshift-backup-2026-12-21-0340.zip
-devshift verify backup.zip --password "…"
-devshift verify backup.zip --json
+devshift verify <package> [--password <pw>] [--json]
 ```
 
-### Options
+**Worked example**
+
+```console
+$ npx devshift verify devshift-backup-2026-12-21-034001.zip
+
+zcode:                                  # one block per application
+  DB cli/db/db.sqlite: integrity ok     # PRAGMA integrity_check on every
+  DB v2/tasks-index.sqlite: integrity ok#   snapshotted database
+  Result: OK                            # checksums + missing files + counters
+                                        #   all clean → OK
+Verify: PASS                            # the final verdict
+```
+
+If anything drifted — a modified file, a missing artifact, a counter mismatch — the offending item is listed by name and the command ends `Verify: FAIL` with exit code `1`.
+
+**Options**
 
 | Option | Effect |
 |---|---|
@@ -401,10 +532,11 @@ Selected rows show a green `●`, unselected a hollow `○`.
 
 Every command accepts `--home <dir>`, redirecting the *entire engine* to an alternative home directory. Test a full migration without owning a second machine:
 
-```bash
-npx devshift export --apps zcode -o test.zip
-npx devshift import test.zip --home "%TEMP%\fake-machine" --yes
-npx devshift verify test.zip --home "%TEMP%\fake-machine"
+```console
+$ npx devshift export --apps zcode -o test.zip
+$ npx devshift import test.zip --home "%TEMP%\fake-machine" --yes
+$ npx devshift verify test.zip --home "%TEMP%\fake-machine"
+# → Verify: PASS
 ```
 
 This is also how DevShift tests itself — the automated suite performs a full simulated two-machine migration.
