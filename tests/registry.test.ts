@@ -101,13 +101,12 @@ describe("tool registry", () => {
   });
 
   it("resolves %VAR% paths under the (simulated) home", () => {
-    const home = "C:\\Users\\demo".replaceAll("\\", "\\");
-    expect(resolvePathEntry("%APPDATA%/Code", "C:\\Users\\demo").startsWith("C:\\Users\\demo\\AppData\\Roaming")).toBe(
-      true,
-    );
-    expect(resolvePathEntry("~/.claude", "C:\\Users\\demo").includes("demo")).toBe(true);
+    const home = "C:\\Users\\demo";
+    // Separator-tolerant: path.join uses the host's separator.
+    const appData = resolvePathEntry("%APPDATA%/Code", home).replaceAll("\\", "/");
+    expect(appData.startsWith("C:/Users/demo/AppData/Roaming")).toBe(true);
+    expect(resolvePathEntry("~/.claude", home).includes("demo")).toBe(true);
     expect(() => resolvePathEntry("relative/path", home)).toThrow(/must start with/);
-    void home;
   });
 
   it("searches by id, name and alias", () => {
