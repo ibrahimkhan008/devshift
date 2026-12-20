@@ -127,7 +127,7 @@ export async function exportPackages(
 
     const manifest: Manifest = {
       formatVersion: 1,
-      generator: { name: GENERATOR_NAME, version: GENERATOR_VERSION },
+      generator: { name: GENERATOR_NAME, version: opts.generatorVersion ?? GENERATOR_VERSION },
       createdAt: new Date().toISOString(),
       source: {
         platform: process.platform,

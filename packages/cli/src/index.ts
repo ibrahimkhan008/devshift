@@ -2,6 +2,7 @@
 import fs from "node:fs";
 import process from "node:process";
 import path from "node:path";
+import { createRequire } from "node:module";
 import { Command } from "commander";
 import pc from "picocolors";
 
@@ -31,6 +32,19 @@ import { opencodeAdapter } from "@devshift/adapter-opencode";
 import { zcodeAdapter } from "@devshift/adapter-zcode";
 
 import { multiSelect, NonInteractiveError } from "./tui.js";
+
+// The CLI's own version, read from package.json at runtime so it can never drift
+// from the published version. Works both in the esbuild bundle (resolves relative
+// to dist/) and under tsx/vitest (relative to src/).
+const cliRequire = createRequire(import.meta.url);
+const CLI_VERSION: string = (() => {
+  try {
+    const v = cliRequire("../package.json")?.version;
+    return typeof v === "string" && v.length > 0 ? v : GENERATOR_VERSION;
+  } catch {
+    return GENERATOR_VERSION;
+  }
+})();
 
 const adapters = [
   zcodeAdapter,
@@ -314,7 +328,7 @@ program
       "Discover every AI CLI, IDE and agent on the machine; migrate only what you select.\n" +
       "Local-first: no account, no cloud, no telemetry.",
   )
-  .version(GENERATOR_VERSION)
+  .version(CLI_VERSION)
   .option("--home <dir>", "override the home directory (simulate another machine)")
   .hook("preAction", (thisCommand: Command) => {
     const opts = thisCommand.opts() as { home?: string };
@@ -548,6 +562,7 @@ program
         includeSensitive: opts.includeSensitive,
         encrypt: opts.encrypt,
         ...(password ? { password } : {}),
+        generatorVersion: CLI_VERSION,
         onProgress: (message) => console.log(pc.dim(message)),
       });
       if (opts.json) {

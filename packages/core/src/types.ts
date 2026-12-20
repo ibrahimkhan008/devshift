@@ -74,6 +74,8 @@ export interface ExportOptions {
   includeSensitive: boolean;
   encrypt?: boolean;
   password?: string;
+  /** Version recorded in the package manifest's `generator` block (the CLI passes its own). */
+  generatorVersion?: string;
   onProgress?: (message: string) => void;
 }
 
